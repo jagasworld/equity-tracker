@@ -1,7 +1,7 @@
 // WealthLedger service worker — static assets only.
 // Never intercept or cache API requests, Google Drive responses, OAuth requests,
 // Angel One Worker responses, or any request carrying an Authorization header.
-const CACHE_NAME = 'wealthledger-v54-xirr-allocation-fix';
+const CACHE_NAME = 'wealthledger-v55-what-if-held';
 
 const ASSETS = [
   './',

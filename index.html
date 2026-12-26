@@ -1370,6 +1370,7 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
 <button class="nav-btn active" data-view="dashboard">Dashboard</button>
 <button class="nav-btn" data-view="holdings">Holdings</button>
 <button class="nav-btn" data-view="activity">Transactions</button>
+<button class="nav-btn" data-view="held">What If Held?</button>
 <button class="nav-btn" data-view="reports">Reports</button>
 <button class="nav-btn" data-view="manage">Settings</button>
 <button class="nav-btn" data-view="help">Help</button>
@@ -1798,6 +1799,24 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
 </div>
 </div>
 </section>
+<section class="view-panel hidden" id="viewHeld">
+<div class="section-title-row"><div><div class="section-eyebrow">Post-sale performance</div><h2>What If I Had Held?</h2></div><button class="btn-small" id="heldRefreshBtn" type="button">↻ Refresh CMP</button></div>
+<div class="card">
+<p class="card-hint">See how the exact shares you sold would be valued at today's market price. Each sell transaction is shown separately, so partial sales compare only the quantity actually sold. This is an opportunity comparison, not an additional portfolio holding or booked P&amp;L.</p>
+<div class="stats-row show stats-row-3col" style="margin-top:12px;">
+<div class="stat"><div class="k">Sell proceeds (quoted rows)</div><div class="v" id="heldSellTotal">—</div></div>
+<div class="stat"><div class="k">Value at current CMP</div><div class="v" id="heldCurrentTotal">—</div></div>
+<div class="stat"><div class="k">If held: gain / loss</div><div class="v" id="heldDifference">—</div></div>
+</div>
+<div class="inline-row" style="justify-content:space-between;flex-wrap:wrap;margin:14px 0 10px;gap:8px;"><span class="card-hint" id="heldQuoteStatus">CMP uses your configured Angel One / Google Sheets price sources.</span><select class="sel" id="heldStockFilter" aria-label="Filter sold stocks"><option value="__all__">All stocks</option></select></div>
+<div class="tscroll"><table class="resultstable" style="min-width:1000px;">
+<thead><tr><th class="left">Stock name</th><th>Sell date</th><th>No. of shares sold</th><th>Price on sell date</th><th>Current CMP</th><th>Sell price × shares</th><th>Current CMP × shares</th><th>If held: gain / loss</th></tr></thead>
+<tbody id="heldComparisonBody"></tbody>
+<tfoot><tr><th class="left" colspan="5">Total (filtered)</th><th id="heldSellFooter">—</th><th id="heldCurrentFooter">—</th><th id="heldDiffFooter">—</th></tr></tfoot>
+</table></div>
+<div class="card-hint" style="margin-top:10px;">Note: Current CMP is the latest quote available from your configured price source. If a quote is unavailable, the row will show “CMP unavailable” and will be excluded from the comparison totals. Brokerage, taxes and dividends are not included in this what-if comparison.</div>
+</div>
+</section>
 <section class="view-panel hidden" id="viewReports">
 <div class="section-title-row">
 <div><div class="section-eyebrow">Reports</div><h2>Portfolio reports</h2></div>
@@ -1922,6 +1941,7 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
     activeBrokers: null,
     activeRecos: null,
     manualTxns: [],
+    soldCurrentPrices: {}, // latest CMP for symbols that have been sold
     txnIdSeq: 1,
     hiddenRecos: new Set(),
     selectedHoldIds: new Set(),
@@ -1990,6 +2010,7 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
       portfolios: state.portfolios,
       holdRows: state.holdRows.map(r=>{ const {expenses, ...clean} = r || {}; return clean; }),
       manualTxns: safeTxns,
+      soldCurrentPrices: state.soldCurrentPrices || {},
       angelApiUrl: state.angelApiUrl,
       angelExchange: state.angelExchange,
       angelTokenMap: state.angelTokenMap,
@@ -2055,6 +2076,7 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
       let maxH = 0;
       state.holdRows.forEach(r=>{ const m = /^h(\d+)$/.exec(r.id); if(m) maxH = Math.max(maxH, +m[1]); });
       state.holdIdSeq = Math.max(state.holdIdSeq, maxH+1);
+      state.soldCurrentPrices = data.soldCurrentPrices && typeof data.soldCurrentPrices==='object' ? {...data.soldCurrentPrices} : {};
       state.manualTxns = (data.manualTxns||[]).map(t=>{
         const d = new Date(t.date);
         return {...t, portfolio: (t.portfolio && state.portfolios.includes(t.portfolio)) ? t.portfolio : state.portfolios[0], date: Number.isFinite(d.getTime()) ? d : new Date()};
@@ -3937,6 +3959,8 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
   }
   function angelUrl(){ return normalizeAngelBaseUrl(state.angelApiUrl); }
   function uniqueHoldSymbols(){ return Array.from(new Set(state.holdRows.map(r=>String(r.symbol||'').trim()).filter(Boolean))); }
+  function uniqueSoldSymbols(){ return Array.from(new Set((state.manualTxns||[]).filter(t=>t.type==='sell').map(t=>String(t.instrument||'').trim()).filter(Boolean))); }
+  function uniqueMarketSymbols(){ return Array.from(new Set([...uniqueHoldSymbols(),...uniqueSoldSymbols()])); }
   function persistAngelSettings(){
     state.angelApiUrl = normalizeAngelBaseUrl($('angelApiUrl')?.value || '');
     if($('angelApiUrl')) $('angelApiUrl').value = state.angelApiUrl;
@@ -4160,7 +4184,7 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
     }finally{ if(btn) btn.disabled=false; }
   }
   async function fetchAngelPrices(symbolsOverride=null){
-    const requestedSymbols=Array.isArray(symbolsOverride)?symbolsOverride:uniqueHoldSymbols();
+    const requestedSymbols=Array.isArray(symbolsOverride)?symbolsOverride:uniqueMarketSymbols();
     const symbols=requestedSymbols.filter(symbol=>priceSourceFor(symbol)!=='SHEET');
     if(!symbols.length) return 0;
     persistAngelSettings();
@@ -4224,7 +4248,8 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
           if(previousClose!=null) state.dailyCloseBySymbol.set(k,{price:previousClose,forDate:localMarketDateKey()});
           const affected=state.holdRows.filter(r=>symKey(r.symbol)===k);
           affected.forEach(r=>{ r.currentPrice=Number(row.price); });
-          batchUpdated += affected.length;
+          if(uniqueSoldSymbols().some(s=>symKey(s)===k)) state.soldCurrentPrices[k]={price:Number(row.price),updatedAt:new Date().toISOString(),source:exchange};
+          batchUpdated += Math.max(affected.length, uniqueSoldSymbols().some(s=>symKey(s)===k)?1:0);
           sourceBySymbol[k]=exchange;
           pending.delete(k);
         }
@@ -4278,13 +4303,14 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
     state.angelUpdatedSymbols=new Set(Object.keys(sourceBySymbol));
     state.angelLastSource='Angel One';
     renderHoldTable();
+    renderHeldComparison();
     saveToLocalStorage();
 
     const missingSymbols=Array.from(pending).length;
-    const missingLabel=missingSymbols ? ` ${missingSymbols} holding${missingSymbols===1?'':'s'} were not found on NSE or BSE.` : '';
+    const missingLabel=missingSymbols ? ` ${missingSymbols} requested symbol${missingSymbols===1?' was':'s were'} not found on NSE or BSE.` : '';
     const usedExchanges=Array.from(new Set(Object.values(sourceBySymbol)));
     const modeLabel=autoMode ? `Auto (${usedExchanges.join(' + ')||'NSE/BSE'})` : state.angelExchange;
-    renderAngelStatus('ok',`Angel One updated ${updated} holding row${updated===1?'':'s'} using ${modeLabel}.${missingLabel}`);
+    renderAngelStatus('ok',`Angel One updated ${updated} holding / sold-symbol quote(s) using ${modeLabel}.${missingLabel}`);
     return updated;
   }
   async function fetchAngelHistory(symbolsOverride=null){
@@ -4538,11 +4564,17 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
         closeUpdated++;
       }
     });
+    uniqueSoldSymbols().forEach(symbol=>{
+      const k=symKey(symbol); if(targetSet && !targetSet.has(k)) return;
+      const p=priceMap[k];
+      if(p!=null){state.soldCurrentPrices[k]={price:p,updatedAt:new Date().toISOString(),source:'Google Sheets'};updated++;}
+    });
     renderHoldTable();
+    renderHeldComparison();
     const statusParts=[];
     if(updated) statusParts.push(`current price for ${updated} row(s)`);
     if(closeUpdated) statusParts.push(`previous close for ${closeUpdated} row(s)`);
-    $('sheetStatus').textContent=statusParts.length?`Updated ${statusParts.join(' and ')}.`:'Fetched the sheet, but none of its symbols matched your holdings.';
+    $('sheetStatus').textContent=statusParts.length?`Updated ${statusParts.join(' and ')}.`:'Fetched the sheet, but none of its symbols matched holdings or sold stocks.';
     scheduleAutosave();
     return updated;
   }
@@ -4618,8 +4650,63 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
     catch(err){ $('sheetStatus').textContent=err&&err.message?err.message:"Couldn't reach that sheet."; }
   });
 
+  function renderHeldComparison(){
+    const body=$('heldComparisonBody'); if(!body) return;
+    const sells=(state.manualTxns||[]).filter(t=>t.type==='sell').slice().sort((a,b)=>b.date-a.date);
+    const filter=$('heldStockFilter');
+    const symbols=Array.from(new Set(sells.map(t=>String(t.instrument||'').trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b));
+    const previous=filter?.value||'__all__';
+    if(filter){
+      filter.innerHTML='<option value="__all__">All stocks</option>'+symbols.map(x=>`<option value="${escapeAttr(x)}">${escapeAttr(x)}</option>`).join('');
+      filter.value=symbols.includes(previous)?previous:'__all__';
+    }
+    const selected=filter?.value||'__all__';
+    const visible=sells.filter(t=>selected==='__all__'||String(t.instrument||'')===selected);
+    let currentTotal=0,comparable=0;
+    body.innerHTML=visible.map(t=>{
+      const symbol=String(t.instrument||'').trim(), key=symKey(symbol);
+      const qty=Array.isArray(t.linkedSellAllocations)?t.linkedSellAllocations.reduce((sum,a)=>sum+Math.max(0,Number(a.qty)||0),0):Math.max(0,Number(t.qty)||0);
+      const sellPrice=Number(t.price)||0, proceeds=qty*sellPrice;
+      const quote=state.soldCurrentPrices?.[key];
+      const cmp=quote && Number.isFinite(Number(quote.price)) && Number(quote.price)>0 ? Number(quote.price) : null;
+      const current=cmp==null?null:qty*cmp;
+      const diff=current==null?null:current-proceeds;
+      if(current!=null){currentTotal+=current;comparable++;}
+      const date=t.date instanceof Date?t.date:new Date(t.date);
+      const dateText=Number.isFinite(date.getTime())?date.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}):'—';
+      const diffHtml=diff==null?'<span class="muted">—</span>':`<span class="${diff>=0?'gain':'loss'}">${diff>=0?'+':''}${fmtINR(diff)}</span>`;
+      return `<tr><td class="left"><b>${escapeAttr(symbol)}</b></td><td>${dateText}</td><td>${fmtQty(qty)}</td><td>${fmtINR(sellPrice)}</td><td>${cmp==null?'<span class="muted">CMP unavailable</span>':fmtINR(cmp)}</td><td>${fmtINR(proceeds)}</td><td>${current==null?'<span class="muted">—</span>':fmtINR(current)}</td><td>${diffHtml}</td></tr>`;
+    }).join('');
+    const soldForComparable=visible.reduce((sum,t)=>{
+      const q=state.soldCurrentPrices?.[symKey(t.instrument||'')];
+      if(!q || !(Number(q.price)>0)) return sum;
+      const qty=Array.isArray(t.linkedSellAllocations)?t.linkedSellAllocations.reduce((n,a)=>n+Math.max(0,Number(a.qty)||0),0):Math.max(0,Number(t.qty)||0);
+      return sum+qty*(Number(t.price)||0);
+    },0);
+    const comparableCurrent=visible.reduce((sum,t)=>{
+      const q=state.soldCurrentPrices?.[symKey(t.instrument||'')];
+      if(!q || !(Number(q.price)>0)) return sum;
+      const qty=Array.isArray(t.linkedSellAllocations)?t.linkedSellAllocations.reduce((n,a)=>n+Math.max(0,Number(a.qty)||0),0):Math.max(0,Number(t.qty)||0);
+      return sum+qty*Number(q.price);
+    },0);
+    const comparableDiff=comparableCurrent-soldForComparable;
+    const setMoney=(id,v,cls)=>{const el=$(id);if(!el)return;el.textContent=fmtINR(v);el.classList.remove('gain','loss');if(cls)el.classList.add(cls);};
+    setMoney('heldSellTotal',soldForComparable);
+    setMoney('heldCurrentTotal',currentTotal);
+    const diffEl=$('heldDifference'); if(diffEl){diffEl.textContent=comparable?`${comparableDiff>=0?'+':''}${fmtINR(comparableDiff)}`:'—';diffEl.classList.remove('gain','loss');if(comparable)diffEl.classList.add(comparableDiff>=0?'gain':'loss');}
+    setMoney('heldSellFooter',soldForComparable);
+    setMoney('heldCurrentFooter',comparableCurrent);
+    const footerDiff=$('heldDiffFooter');if(footerDiff){footerDiff.textContent=comparable?`${comparableDiff>=0?'+':''}${fmtINR(comparableDiff)}`:'—';footerDiff.className=comparable?(comparableDiff>=0?'gain':'loss'):'';}
+    const status=$('heldQuoteStatus');
+    if(status){
+      const missing=Array.from(new Set(visible.map(t=>symKey(t.instrument||'')))).filter(k=>!state.soldCurrentPrices?.[k]?.price).length;
+      status.textContent=sells.length?`${visible.length} sell transaction(s) shown · ${comparable} transaction(s) with CMP · ${missing} awaiting a quote. Refresh CMP to update.`:'No sell transactions found yet. Add a Sell transaction in Transactions to see its what-if value.';
+    }
+    if(!visible.length) body.innerHTML='<tr><td colspan="8" class="muted" style="text-align:center;padding:22px;">No sold shares match this filter.</td></tr>';
+  }
+
   async function refreshConfiguredPriceSources(){
-    const symbols=uniqueHoldSymbols();
+    const symbols=uniqueMarketSymbols();
     const sheetOnly=symbols.filter(s=>priceSourceFor(s)==='SHEET');
     const angelSymbols=symbols.filter(s=>priceSourceFor(s)!=='SHEET');
     let updated=0;
@@ -4664,6 +4751,19 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
     if(sheetUpdated) parts.push(`Google Sheets ${sheetUpdated}`);
     return {updated,source:parts.length?parts.join(' + '):'existing prices',angelError};
   }
+
+  $('heldStockFilter')?.addEventListener('change',renderHeldComparison);
+  $('heldRefreshBtn')?.addEventListener('click',async()=>{
+    const btn=$('heldRefreshBtn'), status=$('heldQuoteStatus');
+    btn.disabled=true; btn.textContent='↻ Updating…';
+    try{
+      const result=await refreshConfiguredPriceSources();
+      renderHeldComparison();
+      if(status) status.textContent+=` Last refresh: ${result.source}.`;
+      saveToLocalStorage();
+    }catch(err){ if(status) status.textContent=`Could not refresh CMP: ${err?.message||'unknown error'}`; }
+    finally{btn.disabled=false;btn.textContent='↻ Refresh CMP';}
+  });
 
   $('refreshCalcBtn').addEventListener('click',async()=>{
     const btn=$('refreshCalcBtn'), status=$('combinedStatus');
@@ -4961,6 +5061,7 @@ button,.nav-btn,.chip,.tabbtn,.btn-small,.refresh-btn,.wl-feature{touch-action:m
 
     document.getElementById('txnTableEl').style.display = state.manualTxns.length>0 ? 'table' : 'none';
     refreshTxnDatalist();
+    renderHeldComparison();
     scheduleAutosave();
   }
 
